@@ -104,30 +104,55 @@
         // Global variables for game state
         let score = 0;
         let timeLeft = 30; // seconds
-        let gameInterval;
-        let targetSpawnInterval;
+        let gameInterval = null;
+        let targetSpawnInterval = null;
         let gameStarted = false;
         let targetCount = 0; // To keep track of targets on screen
+        let messageBoxTimeout = null; // Track active message timeout
 
-        // DOM element references
-        const gameContainer = document.getElementById('game-container');
-        const scoreDisplay = document.getElementById('score');
-        const timeDisplay = document.getElementById('time');
-        const startButton = document.getElementById('startButton');
-        const resetButton = document.getElementById('resetButton');
-        const gameOverlay = document.getElementById('game-overlay');
-        const messageBox = document.getElementById('message-box');
+        /**
+         * Safely retrieves a DOM element by ID and throws an informative error if not found.
+         * @param {string} id - The element ID to look up.
+         * @returns {HTMLElement} The found element.
+         */
+        function getRequiredElement(id) {
+            const el = document.getElementById(id);
+            if (!el) {
+                throw new Error(`Required element #${id} not found in the DOM. Check that the HTML contains an element with id="${id}".`);
+            }
+            return el;
+        }
+
+        // DOM element references — fail fast with clear errors if the page structure is broken
+        const gameContainer = getRequiredElement('game-container');
+        const scoreDisplay = getRequiredElement('score');
+        const timeDisplay = getRequiredElement('time');
+        const startButton = getRequiredElement('startButton');
+        const resetButton = getRequiredElement('resetButton');
+        const gameOverlay = getRequiredElement('game-overlay');
+        const messageBox = getRequiredElement('message-box');
 
         /**
          * Displays a message in a transient box on the screen.
+         * Cancels any previously scheduled hide so rapid calls don't cause flicker.
          * @param {string} message - The message to display.
          * @param {number} duration - How long the message should be visible in milliseconds.
          */
         function showMessageBox(message, duration = 2000) {
+            if (!message || typeof message !== 'string') {
+                console.warn('showMessageBox called with invalid message:', message);
+                return;
+            }
+            // Cancel any pending hide from a previous call
+            if (messageBoxTimeout !== null) {
+                clearTimeout(messageBoxTimeout);
+                messageBoxTimeout = null;
+            }
             messageBox.textContent = message;
             messageBox.style.display = 'block';
-            setTimeout(() => {
+            messageBoxTimeout = setTimeout(() => {
                 messageBox.style.display = 'none';
+                messageBoxTimeout = null;
             }, duration);
         }
 
@@ -136,6 +161,15 @@
          */
         function spawnTarget() {
             if (!gameStarted || targetCount >= 10) return; // Limit number of targets on screen
+
+            const containerWidth = gameContainer.offsetWidth;
+            const containerHeight = gameContainer.offsetHeight;
+
+            // Guard against zero-sized container (hidden or not yet rendered)
+            if (containerWidth <= 0 || containerHeight <= 0) {
+                console.warn('spawnTarget: game container has no rendered dimensions (' + containerWidth + 'x' + containerHeight + '). Skipping spawn.');
+                return;
+            }
 
             const target = document.createElement('div');
             target.classList.add('target');
@@ -146,18 +180,30 @@
 
             // Calculate random positions within the game container boundaries
             // Accounting for target size to prevent overflow
-            const containerWidth = gameContainer.offsetWidth;
-            const containerHeight = gameContainer.offsetHeight;
-            const targetSize = parseInt(target.style.width); // Get numerical value
+            const targetSize = parseInt(target.style.width, 10);
+            if (isNaN(targetSize) || targetSize <= 0) {
+                console.error('spawnTarget: failed to parse target size from style. Defaulting to 50.');
+                // Fall back to a known good value rather than silently using NaN
+                var effectiveSize = 50;
+            } else {
+                var effectiveSize = targetSize;
+            }
 
-            const randomX = Math.floor(Math.random() * (containerWidth - targetSize));
-            const randomY = Math.floor(Math.random() * (containerHeight - targetSize));
+            const maxX = Math.max(0, containerWidth - effectiveSize);
+            const maxY = Math.max(0, containerHeight - effectiveSize);
+            const randomX = Math.floor(Math.random() * maxX);
+            const randomY = Math.floor(Math.random() * maxY);
 
             target.style.left = `${randomX}px`;
             target.style.top = `${randomY}px`;
 
+            // Track whether this target has already been removed (by click or timeout)
+            let targetRemoved = false;
+
             target.addEventListener('click', (event) => {
                 event.stopPropagation(); // Prevent click from bubbling to gameContainer
+                if (targetRemoved) return; // Ignore clicks on already-removed targets
+                targetRemoved = true;
                 score++;
                 scoreDisplay.textContent = score;
                 targetCount--;
@@ -168,7 +214,8 @@
 
             // Remove target after a short delay if not clicked to keep the game challenging
             const targetTimeout = setTimeout(() => {
-                if (target.parentNode) { // Check if target still exists in DOM
+                if (!targetRemoved && target.parentNode) {
+                    targetRemoved = true;
                     targetCount--;
                     target.remove();
                 }
@@ -192,8 +239,15 @@
 
         /**
          * Starts the game by initializing state, hiding overlay, and setting intervals.
+         * Guards against being called while a game is already in progress.
          */
         function startGame() {
+            // Prevent duplicate intervals from double-clicking start
+            if (gameStarted) {
+                console.warn('startGame: game is already running, ignoring duplicate call.');
+                return;
+            }
+
             score = 0;
             timeLeft = 30; // Reset time
             scoreDisplay.textContent = score;
@@ -206,6 +260,16 @@
 
             // Clear any existing targets from previous games
             document.querySelectorAll('.target').forEach(t => t.remove());
+
+            // Clear stale intervals if they exist (defensive cleanup)
+            if (gameInterval !== null) {
+                clearInterval(gameInterval);
+                gameInterval = null;
+            }
+            if (targetSpawnInterval !== null) {
+                clearInterval(targetSpawnInterval);
+                targetSpawnInterval = null;
+            }
 
             // Start game timer
             gameInterval = setInterval(updateTimer, 1000); // Update every second
@@ -223,9 +287,21 @@
          * Ends the game, clears intervals, and displays final score.
          */
         function endGame() {
+            if (!gameStarted && gameInterval === null) {
+                console.warn('endGame: called when game is not running.');
+                return;
+            }
+
             gameStarted = false;
-            clearInterval(gameInterval);
-            clearInterval(targetSpawnInterval);
+
+            if (gameInterval !== null) {
+                clearInterval(gameInterval);
+                gameInterval = null;
+            }
+            if (targetSpawnInterval !== null) {
+                clearInterval(targetSpawnInterval);
+                targetSpawnInterval = null;
+            }
 
             // Remove all remaining targets
             document.querySelectorAll('.target').forEach(target => target.remove());
@@ -240,8 +316,15 @@
          * Resets the game to its initial state, ready for a new game.
          */
         function resetGame() {
-            clearInterval(gameInterval);
-            clearInterval(targetSpawnInterval);
+            if (gameInterval !== null) {
+                clearInterval(gameInterval);
+                gameInterval = null;
+            }
+            if (targetSpawnInterval !== null) {
+                clearInterval(targetSpawnInterval);
+                targetSpawnInterval = null;
+            }
+
             score = 0;
             timeLeft = 30;
             scoreDisplay.textContent = score;
@@ -268,14 +351,32 @@
             }
         });
 
-        // Ensure the game is responsive by adjusting target positions on resize
+        // Clamp target positions on resize so they remain within the visible game area
         window.addEventListener('resize', () => {
-            if (gameStarted) {
-                // If game is active, targets might go out of bounds.
-                // Re-position existing targets or remove/re-spawn them.
-                // For simplicity, we'll just ensure new targets spawn correctly.
-                // A more complex game might need to re-evaluate all target positions.
-            }
+            if (!gameStarted) return;
+
+            const containerWidth = gameContainer.offsetWidth;
+            const containerHeight = gameContainer.offsetHeight;
+            if (containerWidth <= 0 || containerHeight <= 0) return;
+
+            document.querySelectorAll('.target').forEach(target => {
+                const size = target.offsetWidth || 50;
+                const currentLeft = parseInt(target.style.left, 10);
+                const currentTop = parseInt(target.style.top, 10);
+
+                if (isNaN(currentLeft) || isNaN(currentTop)) {
+                    console.warn('resize: target has unparseable position, removing it.');
+                    target.remove();
+                    targetCount = Math.max(0, targetCount - 1);
+                    return;
+                }
+
+                // Clamp to new container bounds
+                const maxX = Math.max(0, containerWidth - size);
+                const maxY = Math.max(0, containerHeight - size);
+                target.style.left = `${Math.min(currentLeft, maxX)}px`;
+                target.style.top = `${Math.min(currentTop, maxY)}px`;
+            });
         });
 
     </script>
